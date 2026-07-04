@@ -1,13 +1,12 @@
 use crate::models::UnifiedItem;
-use roux::Me;
-use roux::util::RouxError;
+use crate::reddit_client::RedditClient;
 use std::error::Error;
 use std::io::{self, Write};
 use csv;
 use crate::utils::escape_csv_field;
 
 pub async fn handle_overwrite_action(
-    reddit: &Me,
+    reddit: &RedditClient,
     items: &mut Vec<UnifiedItem>,
     overwrite_text: &str,
     debug_mode: bool,
@@ -32,7 +31,7 @@ pub async fn handle_overwrite_action(
             }
             Err(e) => {
                 eprintln!("Failed to overwrite {} {}: {}", item.item_type.to_lowercase(), item.id, e);
-                if debug_mode { eprintln!("Debug details for RouxError: {:?}", e); }
+                if debug_mode { eprintln!("Debug details: {:?}", e); }
                 success = false;
             }
         }
@@ -52,7 +51,7 @@ pub async fn handle_overwrite_action(
 }
 
 pub async fn handle_delete_action(
-    reddit: &Me,
+    reddit: &RedditClient,
     items_to_delete: &[UnifiedItem],
     skip_confirmation: bool,
     debug_mode: bool,
@@ -88,22 +87,7 @@ pub async fn handle_delete_action(
             if debug_mode {
                 println!("Deleting item {}/{} (ID: {})...", index + 1, num_items_to_delete, item.id);
             }
-            let delete_url = roux::util::url::build_oauth("api/del");
-            let params = [("id", item.id.as_str())];
-            let token = reddit.config.access_token.as_deref().ok_or_else(|| {
-                Box::new(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "Access token is None after successful login, cannot proceed with deletion."
-                )) as Box<dyn Error>
-            })?;
-            match reddit.client
-                .post(&delete_url)
-                .bearer_auth(token)
-                .form(&params)
-                .send()
-                .await
-                .map_err(RouxError::from)
-            {
+            match reddit.delete(&item.id).await {
                 Ok(response) => {
                     if response.status().is_success() {
                         let _ = response.text().await; 

@@ -1,6 +1,6 @@
 pkgbase = bydit
 	pkgdesc = CLI exporter for Reddit posts and comments with filtering and CSV output
-	pkgver = 1.0.1
+	pkgver = 1.0.2
 	pkgrel = 1
 	url = https://github.com/its-a-unixsystem/bydit
 	arch = x86_64
@@ -8,8 +8,8 @@ pkgbase = bydit
 	makedepends = cargo
 	makedepends = git
 	depends = openssl
-	provides = bydit=1.0.1
-	source = git+https://github.com/its-a-unixsystem/bydit.git#tag=v1.0.1
+	provides = bydit=1.0.2
+	source = git+https://github.com/its-a-unixsystem/bydit.git#tag=v1.0.2
 	sha256sums = SKIP
 
 pkgname = bydit

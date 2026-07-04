@@ -1,32 +1,14 @@
-use roux::Reddit;
-use roux::Me;
-use roux::util::FeedOption;
-use roux::{Submissions, Comments};
 use std::error::Error;
-use crate::config::Config; 
-use crate::models::UnifiedItem;
+use crate::config::Config;
+use crate::reddit_client::RedditClient;
+use crate::models::{UnifiedItem, Submissions, Comments};
 
-pub async fn connect_reddit(config: &Config, debug_mode: bool) -> Result<Me, Box<dyn Error>> {
-    if debug_mode { println!("Connecting to Reddit and logging in..."); }
-    let reddit_client = Reddit::new(
-        &config.user_agent,
-        &config.client_id,
-        &config.client_secret,
-    )
-    .username(&config.username)
-    .password(&config.password)
-    .login()
-    .await
-    .map_err(|e| {
-        if debug_mode { eprintln!("Failed to log in to Reddit: {}", e); }
-        Box::new(e) as Box<dyn Error>
-    })?;
-    if debug_mode { println!("Successfully logged in to Reddit."); }
-    Ok(reddit_client)
+pub async fn connect_reddit(config: &Config, debug_mode: bool) -> Result<RedditClient, Box<dyn Error>> {
+    crate::reddit_client::connect(config, debug_mode).await
 }
 
 pub async fn fetch_user_items(
-    reddit: &Me,
+    reddit: &RedditClient,
     username: &str,
     do_fetch_posts: bool,
     do_fetch_comments: bool,
@@ -60,14 +42,10 @@ pub async fn fetch_user_items(
         if debug_mode {
             println!("Fetching your posts...");
         }
-        // Use authenticated OAuth client to fetch user's submitted posts
-        let mut url = format!("user/{}/submitted/.json?", username);
-        let feed_options = FeedOption::new().limit(100);
-        feed_options.build_url(&mut url);
-        let oauth_url = roux::util::url::build_oauth(&url);
+        let url = format!("user/{}/submitted?limit=100", username);
 
-        if debug_mode { println!("GET {}", oauth_url); }
-        let submitted_feed_res = reddit.client.get(&oauth_url).send().await;
+        if debug_mode { println!("GET https://oauth.reddit.com/{}", url); }
+        let submitted_feed_res = reddit.get(&url).await;
         match submitted_feed_res {
             Ok(response) => {
                 if debug_mode { println!("Status: {}", response.status()); }
@@ -131,7 +109,7 @@ pub async fn fetch_user_items(
                 if debug_mode {
                     eprintln!("\nFailed to fetch your submitted posts: {}", e);
                 }
-                return Err(Box::new(e) as Box<dyn Error>);
+                return Err(e);
             }
         }
     }
@@ -150,17 +128,13 @@ pub async fn fetch_user_items(
                 println!("Fetching page {} of comments...", page_count);
             }
 
-            // Build OAuth URL with pagination options
-            let mut url = format!("user/{}/comments/.json?", username);
-            let mut feed_options = FeedOption::new().limit(100);
+            let mut url = format!("user/{}/comments?limit=100", username);
             if let Some(token) = &after_token {
-                feed_options = feed_options.after(token);
+                url.push_str(&format!("&after={}", token));
             }
-            feed_options.build_url(&mut url);
-            let oauth_url = roux::util::url::build_oauth(&url);
 
-            if debug_mode { println!("GET {}", oauth_url); }
-            match reddit.client.get(&oauth_url).send().await {
+            if debug_mode { println!("GET https://oauth.reddit.com/{}", url); }
+            match reddit.get(&url).await {
                 Ok(response) => {
                     if debug_mode { println!("Status: {}", response.status()); }
                     let comments_feed: Comments = response.json().await.map_err(|e| {
@@ -195,7 +169,7 @@ pub async fn fetch_user_items(
                     if debug_mode {
                         eprintln!("\nError fetching page {} of comments: {}", page_count, e);
                     }
-                    return Err(Box::new(e) as Box<dyn Error>);
+                    return Err(e);
                 }
             }
         }

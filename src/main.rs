@@ -6,6 +6,8 @@ use tokio;
 mod config;
 use config::load_config;
 
+mod reddit_client;
+
 mod reddit_ops;
 use reddit_ops::{connect_reddit, fetch_user_items};
 
@@ -27,12 +29,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let reddit = connect_reddit(&config, cli.debug).await?;
 
-    // Get the authenticated user's information
-    let authenticated_username: &str = reddit.config.username.as_deref().ok_or_else(|| {
-        let err_msg = "Username is None in config after successful login and Me retrieval.";
-        if cli.debug { eprintln!("{}", err_msg); }
-        Box::<dyn Error>::from(err_msg)
-    })?;
+    let authenticated_username = &reddit.username;
     if cli.debug { println!("Successfully logged in and using username: {}", authenticated_username); }
 
     // Fetch additional account metadata using the me() endpoint
@@ -40,13 +37,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if cli.debug {
             eprintln!("\nFailed to fetch your user data (me()): {}", e);
         }
-        Box::new(e) as Box<dyn Error>
+        e
     })?;
     if cli.debug { println!("Successfully retrieved account metadata (Reddit ID: {}) for user: {}", me_data.id, authenticated_username); }
-
-    // The `reddit` object (type `roux::Reddit` after successful login) can be used for actions
-    // like edit, comment, etc., as it holds the authenticated state.
-    // The `me_data` variable (type `roux::models::me::MeData`) contains user-specific information.
 
     // Determine what to fetch
     let fetch_posts = cli.item_type.as_ref().map_or(true, |t| t.eq_ignore_ascii_case("post") || t.eq_ignore_ascii_case("posts") || t.eq_ignore_ascii_case("both"));
@@ -127,7 +120,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     if cli.delete {
         let _deleted_items_count = handle_delete_action(&reddit, &all_items, cli.yes, cli.debug).await?;
-        // The function now prints its own summary.
     } else if let Some(csv_file_path) = &cli.csv {
         if all_items.is_empty() {
             if cli.debug {
