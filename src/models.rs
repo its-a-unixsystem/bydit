@@ -1,6 +1,6 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone)] // Added Debug and Clone for general utility
+#[derive(Debug, Clone, Serialize)]
 pub struct UnifiedItem {
     pub id: String, // Full Reddit ID, e.g., t3_xxxxxx or t1_xxxxxx
     pub item_type: String, // "Post" or "Comment"

@@ -5,7 +5,7 @@ This document tracks ongoing tasks, future enhancements, and implementation plan
 ## Completed Tasks
 
 - [x] Implement overwrite functionality for comments and posts.
-- [x] Add a `--yes`/`-y` flag to the delete command to skip confirmation.
+- [x] Support prompt-free writes from scripts and interactive review from a terminal.
 
 ## Refactor main.rs
 
@@ -36,8 +36,7 @@ Brief description: Improve the structure, readability, and maintainability of `s
         - *Relevant Files*: `src/reddit_ops.rs`, uses `src/models.rs`.
 
 - [x] **Action Dispatching Module**
-    - [x] Implement `async fn perform_overwrite_action(...)` (now `handle_overwrite_action` in `src/actions.rs`).
-    - [x] Implement `async fn perform_delete_action(...)` (now `handle_delete_action` in `src/actions.rs`).
+    - [x] Apply an overwrite, a delete, or both through `Mutation::apply`.
     - [x] Implement `fn output_items_to_csv(...)` (now `handle_csv_export` and `handle_print_to_console` in `src/actions.rs`).
         - *Relevant Files*: `src/actions.rs`.
 
@@ -49,7 +48,7 @@ Brief description: Improve the structure, readability, and maintainability of `s
         - `src/cli.rs`: For `Cli` struct and related command-line parsing logic.
         - `src/models.rs`: For shared data structures like `UnifiedItem`.
         - `src/reddit_ops.rs`: For Reddit API interaction functions (`connect_reddit`, `fetch_user_items`).
-        - `src/actions.rs`: For user-triggered actions (`handle_overwrite_action`, `handle_delete_action`, `handle_csv_export`, `handle_print_to_console`).
+        - `src/actions.rs`: For changes and exports (`Mutation::apply`, `handle_csv_export`, `handle_print_to_console`, `write_json`).
         - `src/utils.rs`: For general utility functions like `escape_csv_field`.
 
 ### Refactoring Summary
@@ -61,7 +60,7 @@ The refactoring effort aimed to decompose the monolithic `main` function into di
 - **`src/config.rs`**: Handles configuration loading (`Config` struct, `load_config` function).
 - **`src/models.rs`**: Defines shared data structures (`UnifiedItem`).
 - **`src/reddit_ops.rs`**: Encapsulates Reddit API interactions (`connect_reddit`, `fetch_user_items`).
-- **`src/actions.rs`**: Contains functions for user-triggered actions on data (`handle_overwrite_action`, `handle_delete_action`, `handle_csv_export`, `handle_print_to_console`).
+- **`src/actions.rs`**: Applies changes and exports data.
 - **`src/utils.rs`**: Provides utility functions (`escape_csv_field`).
 
 This modular design enhances code organization, maintainability, and testability. Idiomatic Rust error handling (`Result<T, E>`, `?` operator) has been applied throughout.

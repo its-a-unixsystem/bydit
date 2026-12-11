@@ -1,6 +1,7 @@
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, RETRY_AFTER, USER_AGENT};
+use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
-use std::error::Error;
+use std::{error::Error, fmt, future::Future, time::Duration};
 
 use crate::config::Config;
 
@@ -16,6 +17,116 @@ pub struct MeData {
     pub id: String,
 }
 
+#[derive(Deserialize)]
+struct EditResponse {
+    json: EditResult,
+}
+
+#[derive(Deserialize)]
+struct EditResult {
+    errors: Vec<serde_json::Value>,
+}
+
+const MAX_RETRIES: u8 = 3;
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
+
+#[derive(Debug)]
+pub(crate) struct RateLimited {
+    retry_after: Option<Duration>,
+}
+
+impl fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.retry_after {
+            Some(wait) => write!(
+                f,
+                "Reddit rate limited the request. Wait at least {}s.",
+                wait.as_secs()
+            ),
+            None => f.write_str("Reddit rate limited the request without a usable wait time."),
+        }
+    }
+}
+
+impl Error for RateLimited {}
+
+fn retry_after_header(value: &str, now: i64) -> Option<Duration> {
+    let seconds = if let Ok(seconds) = value.parse::<u64>() {
+        seconds
+    } else {
+        let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+        date.timestamp().saturating_sub(now).max(0) as u64
+    };
+    Some(Duration::from_secs(seconds.max(1)))
+}
+
+fn retry_after_edit(errors: &[serde_json::Value]) -> Option<RateLimited> {
+    let limit = errors
+        .iter()
+        .find(|error| error.get(0).and_then(serde_json::Value::as_str) == Some("RATELIMIT"))?;
+    let retry_after = limit
+        .get(1)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|message| {
+            let words = message.split_whitespace();
+            words.clone().zip(words.skip(1)).find_map(|(amount, unit)| {
+                let seconds_per_unit =
+                    match unit.trim_end_matches(|c: char| c.is_ascii_punctuation()) {
+                        "second" | "seconds" => 1,
+                        "minute" | "minutes" => 60,
+                        "hour" | "hours" => 3600,
+                        _ => return None,
+                    };
+                let seconds = amount.parse::<u64>().ok()?.checked_mul(seconds_per_unit)?;
+                // Reddit reports whole seconds; wait past the end of the reported second.
+                Some(Duration::from_secs(seconds.saturating_add(1)))
+            })
+        });
+    Some(RateLimited { retry_after })
+}
+
+async fn send_write(request: RequestBuilder) -> Result<Response, Box<dyn Error>> {
+    let response = request.send().await?;
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| retry_after_header(value, chrono::Utc::now().timestamp()));
+        return Err(RateLimited { retry_after }.into());
+    }
+    Ok(response.error_for_status()?)
+}
+
+async fn retry_rate_limited<F, Fut>(
+    operation: &str,
+    id: &str,
+    mut request: F,
+) -> Result<(), Box<dyn Error>>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<(), Box<dyn Error>>>,
+{
+    for attempt in 1..=MAX_RETRIES {
+        let Err(error) = request().await else {
+            return Ok(());
+        };
+        let delay = error
+            .downcast_ref::<RateLimited>()
+            .and_then(|limit| limit.retry_after)
+            .filter(|&delay| delay <= MAX_RETRY_WAIT);
+        let Some(delay) = delay else {
+            return Err(error);
+        };
+        eprintln!(
+            "Reddit rate limited {operation} for {id}. Retrying in {}s ({attempt}/{MAX_RETRIES}).",
+            delay.as_secs(),
+        );
+        tokio::time::sleep(delay).await;
+    }
+    request().await
+}
+
 pub struct RedditClient {
     pub client: reqwest::Client,
     #[allow(dead_code)]
@@ -25,7 +136,7 @@ pub struct RedditClient {
 
 pub async fn connect(config: &Config, debug_mode: bool) -> Result<RedditClient, Box<dyn Error>> {
     if debug_mode {
-        println!("Connecting to Reddit and logging in...");
+        eprintln!("Connecting to Reddit and logging in...");
     }
 
     let auth_client = reqwest::Client::new();
@@ -65,7 +176,7 @@ pub async fn connect(config: &Config, debug_mode: bool) -> Result<RedditClient, 
     };
 
     if debug_mode {
-        println!("Successfully logged in to Reddit.");
+        eprintln!("Successfully logged in to Reddit.");
     }
 
     let mut default_headers = HeaderMap::new();
@@ -103,23 +214,109 @@ impl RedditClient {
         Ok(response)
     }
 
-    pub async fn edit(&self, text: &str, thing_id: &str) -> Result<reqwest::Response, Box<dyn Error>> {
-        let response = self
-            .client
-            .post("https://oauth.reddit.com/api/editusertext")
-            .form(&[("text", text), ("thing_id", thing_id)])
-            .send()
+    pub async fn edit(&self, text: &str, thing_id: &str) -> Result<(), Box<dyn Error>> {
+        retry_rate_limited("overwrite", thing_id, || async {
+            let response: EditResponse = send_write(
+                self.client
+                    .post("https://oauth.reddit.com/api/editusertext")
+                    .form(&[("api_type", "json"), ("text", text), ("thing_id", thing_id)]),
+            )
+            .await?
+            .json()
             .await?;
-        Ok(response)
+            if let Some(limit) = retry_after_edit(&response.json.errors) {
+                return Err(limit.into());
+            }
+            if !response.json.errors.is_empty() {
+                return Err(format!("Reddit rejected the edit: {:?}", response.json.errors).into());
+            }
+            Ok(())
+        })
+        .await
     }
 
-    pub async fn delete(&self, thing_id: &str) -> Result<reqwest::Response, Box<dyn Error>> {
-        let response = self
-            .client
-            .post("https://oauth.reddit.com/api/del")
-            .form(&[("id", thing_id)])
-            .send()
+    pub async fn delete(&self, thing_id: &str) -> Result<(), Box<dyn Error>> {
+        retry_rate_limited("delete", thing_id, || async {
+            send_write(
+                self.client
+                    .post("https://oauth.reddit.com/api/del")
+                    .form(&[("id", thing_id)]),
+            )
             .await?;
-        Ok(response)
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::future::ready;
+    use tokio::time::Instant;
+
+    #[test]
+    fn http_retry_after_accepts_seconds_and_dates() {
+        let now = 784111777; // Sun, 06 Nov 1994 08:49:37 GMT
+        assert_eq!(retry_after_header("4", now), Some(Duration::from_secs(4)));
+        assert_eq!(
+            retry_after_header("Sun, 06 Nov 1994 08:49:42 GMT", now),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(retry_after_header("later", now), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overwrite_retries_after_the_reported_cooldowns() {
+        let mut starts = Vec::new();
+        let start = Instant::now();
+        retry_rate_limited("overwrite", "t1_test", || {
+            starts.push(start.elapsed());
+            let message = match starts.len() {
+                1 => "Take a break for 4 seconds before trying again.",
+                2 => "Take a break for 3 seconds before trying again.",
+                _ => return ready(Ok(())),
+            };
+            let limit = retry_after_edit(&[json!(["RATELIMIT", message, "ratelimit"])]).unwrap();
+            ready(Err(limit.into()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(starts, [0, 5, 9].map(Duration::from_secs));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_stop_at_the_limit_or_if_the_wait_is_not_usable() {
+        for (retry_after, attempts, elapsed) in [
+            (Some(Duration::from_secs(3)), 4, 9),
+            (Some(Duration::from_secs(61)), 1, 0),
+            (None, 1, 0),
+        ] {
+            let start = Instant::now();
+            let mut requests = 0;
+            let error = retry_rate_limited("delete", "t1_test", || {
+                requests += 1;
+                ready(Err(RateLimited { retry_after }.into()))
+            })
+            .await
+            .unwrap_err();
+            assert!(error.is::<RateLimited>());
+            assert_eq!(requests, attempts);
+            assert_eq!(start.elapsed(), Duration::from_secs(elapsed));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn does_not_retry_unrelated_write_errors() {
+        let mut requests = 0;
+        let error = retry_rate_limited("overwrite", "t1_test", || {
+            requests += 1;
+            ready(Err("permission denied".into()))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "permission denied");
+        assert_eq!(requests, 1);
     }
 }

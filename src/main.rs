@@ -1,7 +1,5 @@
-use clap::Parser; // Cli::parse() is used in main
+use clap::Parser;
 use std::error::Error;
-// std::io::{self, Write}; // Moved to actions.rs
-use tokio;
 
 mod config;
 use config::load_config;
@@ -12,25 +10,37 @@ mod reddit_ops;
 use reddit_ops::{connect_reddit, fetch_user_items};
 
 mod actions;
-use actions::{handle_overwrite_action, handle_delete_action, handle_csv_export, handle_print_to_console};
+use actions::{handle_csv_export, handle_print_to_console, write_json, Mutation};
 
 mod cli;
 use cli::Cli;
 
 mod models;
+mod review;
 mod utils;
 use utils::parse_age_to_timestamp;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
+    let action = Mutation::from_flags(cli.overwrite.as_deref(), cli.delete);
+    if cli.interactive {
+        review::require_terminal()?;
+    }
 
     let config = load_config("config.toml", cli.debug)?;
 
     let reddit = connect_reddit(&config, cli.debug).await?;
 
+    if !cli.ids.is_empty() {
+        let action = action.expect("clap requires --overwrite or --delete with --ids");
+        return action
+            .apply(&reddit, cli.ids.iter().map(|id| (id.as_str(), None)), cli.debug)
+            .await;
+    }
+
     let authenticated_username = &reddit.username;
-    if cli.debug { println!("Successfully logged in and using username: {}", authenticated_username); }
+    if cli.debug { eprintln!("Successfully logged in and using username: {}", authenticated_username); }
 
     // Fetch additional account metadata using the me() endpoint
     let me_data = reddit.me().await.map_err(|e| {
@@ -39,7 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         e
     })?;
-    if cli.debug { println!("Successfully retrieved account metadata (Reddit ID: {}) for user: {}", me_data.id, authenticated_username); }
+    if cli.debug { eprintln!("Successfully retrieved account metadata (Reddit ID: {}) for user: {}", me_data.id, authenticated_username); }
 
     // Determine what to fetch
     let fetch_posts = cli.item_type.as_ref().map_or(true, |t| t.eq_ignore_ascii_case("post") || t.eq_ignore_ascii_case("posts") || t.eq_ignore_ascii_case("both"));
@@ -52,9 +62,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
         if fetching_what.is_empty() {
             // This case should ideally not be reached if item_type defaults or is "both"
-            println!("\nNot fetching any specific item types based on current filters.");
+            eprintln!("\nNot fetching any specific item types based on current filters.");
         } else {
-            println!("\nPreparing to fetch your {}...", fetching_what.join(" and "));
+            eprintln!("\nPreparing to fetch your {}...", fetching_what.join(" and "));
         }
     }
 
@@ -63,7 +73,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match parse_age_to_timestamp(min_age_str) {
             Ok(ts) => {
                 if cli.debug {
-                    println!("Parsed --min-age '{}' to timestamp: {}", min_age_str, ts);
+                    eprintln!("Parsed --min-age '{}' to timestamp: {}", min_age_str, ts);
                 }
                 Some(ts)
             }
@@ -80,7 +90,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match parse_age_to_timestamp(max_age_str) {
             Ok(ts) => {
                 if cli.debug {
-                    println!("Parsed --max-age '{}' to timestamp: {}", max_age_str, ts);
+                    eprintln!("Parsed --max-age '{}' to timestamp: {}", max_age_str, ts);
                 }
                 Some(ts)
             }
@@ -113,26 +123,49 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Sort all items by creation date (newest first)
     all_items.sort_by(|a, b| b.created_utc.partial_cmp(&a.created_utc).unwrap_or(std::cmp::Ordering::Equal));
 
-    // If overwrite is requested, perform it first. If delete is also requested, proceed to deletion next.
-    if let Some(overwrite_text) = &cli.overwrite {
-        handle_overwrite_action(&reddit, &mut all_items, overwrite_text, cli.debug).await?;
+    if cli.interactive {
+        if all_items.is_empty() {
+            eprintln!("No items matched. Nothing changed.");
+        } else if let (Some(selected), Some(action)) = (review::select(&all_items, action)?, action) {
+            action
+                .apply(
+                    &reddit,
+                    selected.into_iter().map(|i| (all_items[i].id.as_str(), None)),
+                    cli.debug,
+                )
+                .await?;
+        }
+        return Ok(());
+    }
+
+    if let Some(action) = action {
+        action
+            .apply(
+                &reddit,
+                all_items.iter_mut().map(|item| (item.id.as_str(), Some(&mut item.content))),
+                cli.debug,
+            )
+            .await?;
     }
 
     if cli.delete {
-        let _deleted_items_count = handle_delete_action(&reddit, &all_items, cli.yes, cli.debug).await?;
+        return Ok(());
+    }
+    if cli.json {
+        write_json(&all_items)?;
     } else if let Some(csv_file_path) = &cli.csv {
         if all_items.is_empty() {
             if cli.debug {
-                println!("No items to export to CSV based on current filters.");
+                eprintln!("No items to export to CSV based on current filters.");
             }
         } else {
             handle_csv_export(&all_items, csv_file_path, cli.debug)?;
         }
     } else {
         handle_print_to_console(&all_items, cli.debug);
-        if cli.debug { println!("\nFinished processing and printing data."); }
+        if cli.debug { eprintln!("\nFinished processing and printing data."); }
     }
 
-    if cli.debug { println!("\nApplication finished."); }
+    if cli.debug { eprintln!("\nApplication finished."); }
     Ok(())
 }

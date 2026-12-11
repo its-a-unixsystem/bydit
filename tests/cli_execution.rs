@@ -27,3 +27,35 @@ fn test_run_without_args_shows_help() -> Result<(), Box<dyn std::error::Error>> 
     temp_dir.close()?;
     Ok(())
 }
+
+#[test]
+fn disallows_blank_ids_or_combining_exact_ids_with_filters() {
+    for (options, error) in [
+        (vec!["--ids", "", "--delete"], "Use a full Reddit ID"),
+        (
+            vec!["--ids", "t1_abc,t3_xyz", "--delete", "--item-type", "posts"],
+            "cannot be used with",
+        ),
+        (
+            vec!["--ids", "t1_abc"],
+            "the following required arguments were not provided",
+        ),
+    ] {
+        Command::cargo_bin(env!("CARGO_PKG_NAME"))
+            .unwrap()
+            .args(options)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(error));
+    }
+}
+
+#[test]
+fn interactive_writes_require_a_terminal_before_login() {
+    Command::cargo_bin(env!("CARGO_PKG_NAME"))
+        .unwrap()
+        .args(["--interactive", "--overwrite", "...", "--delete"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--interactive requires a terminal on stdin and stdout."));
+}

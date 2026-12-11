@@ -1,130 +1,111 @@
-use crate::models::UnifiedItem;
-use crate::reddit_client::RedditClient;
+use std::collections::HashSet;
 use std::error::Error;
-use std::io::{self, Write};
-use csv;
+use std::io::{self, BufWriter, Write};
+
+use crate::models::UnifiedItem;
+use crate::reddit_client::{RateLimited, RedditClient};
 use crate::utils::escape_csv_field;
 
-pub async fn handle_overwrite_action(
-    reddit: &RedditClient,
-    items: &mut Vec<UnifiedItem>,
-    overwrite_text: &str,
-    debug_mode: bool,
-) -> Result<(), Box<dyn Error>> {
-    if debug_mode {
-        println!("\n--- Overwriting content for filtered items ---");
-    }
-    let mut overwrite_success_count = 0;
-    let mut overwrite_fail_count = 0;
-
-    for item in items.iter_mut() {
-        if debug_mode {
-            println!("Attempting to overwrite item ID: {}", item.id);
-        }
-
-        let success: bool;
-        match reddit.edit(overwrite_text, &item.id).await {
-            Ok(_response) => {
-                println!("Successfully overwrote {}: {}", item.item_type.to_lowercase(), item.id);
-                item.content = overwrite_text.to_string();
-                success = true;
-            }
-            Err(e) => {
-                eprintln!("Failed to overwrite {} {}: {}", item.item_type.to_lowercase(), item.id, e);
-                if debug_mode { eprintln!("Debug details: {:?}", e); }
-                success = false;
-            }
-        }
-
-        if success {
-            overwrite_success_count += 1;
-        } else {
-            overwrite_fail_count += 1;
-        }
-    }
-    if debug_mode || overwrite_success_count > 0 || overwrite_fail_count > 0 {
-        println!("\n--- Overwrite Summary ---");
-        println!("Successfully overwrote: {} items", overwrite_success_count);
-        println!("Failed to overwrite:    {} items", overwrite_fail_count);
-    }
-    Ok(())
+#[derive(Clone, Copy)]
+pub enum Mutation<'a> {
+    Overwrite(&'a str),
+    Delete,
+    OverwriteThenDelete(&'a str),
 }
 
-pub async fn handle_delete_action(
-    reddit: &RedditClient,
-    items_to_delete: &[UnifiedItem],
-    skip_confirmation: bool,
-    debug_mode: bool,
-) -> Result<usize, Box<dyn Error>> {
-    if items_to_delete.is_empty() {
-        if debug_mode {
-            println!("No items found to delete based on current filters.");
-        }
-        return Ok(0);
-    }
-
-    let num_items_to_delete = items_to_delete.len();
-    println!("\nPreparing to delete {} items.", num_items_to_delete);
-
-    let mut confirmed_to_delete = skip_confirmation;
-
-    if !confirmed_to_delete {
-        print!("Are you sure you want to delete these {} items? (yes/No): ", num_items_to_delete);
-        io::stdout().flush().map_err(|e| Box::new(e) as Box<dyn Error>)?;
-        let mut confirmation_input = String::new();
-        io::stdin().read_line(&mut confirmation_input).map_err(|e| Box::new(e) as Box<dyn Error>)?;
-        if confirmation_input.trim().to_lowercase() == "yes" {
-            confirmed_to_delete = true;
+impl<'a> Mutation<'a> {
+    pub fn from_flags(overwrite: Option<&'a str>, delete: bool) -> Option<Self> {
+        match (overwrite, delete) {
+            (Some(text), true) => Some(Self::OverwriteThenDelete(text)),
+            (Some(text), false) => Some(Self::Overwrite(text)),
+            (None, true) => Some(Self::Delete),
+            (None, false) => None,
         }
     }
 
-    if confirmed_to_delete {
-        println!("Proceeding with deletion...");
-        let mut deleted_count = 0;
-        let mut failed_count = 0;
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Overwrite(_) => "Overwrite",
+            Self::Delete => "Delete",
+            Self::OverwriteThenDelete(_) => "Overwrite then delete",
+        }
+    }
 
-        for (index, item) in items_to_delete.iter().enumerate() {
-            if debug_mode {
-                println!("Deleting item {}/{} (ID: {})...", index + 1, num_items_to_delete, item.id);
+    pub fn replacement(self) -> Option<&'a str> {
+        match self {
+            Self::Overwrite(text) | Self::OverwriteThenDelete(text) => Some(text),
+            Self::Delete => None,
+        }
+    }
+
+    pub async fn apply<'item>(
+        self,
+        reddit: &RedditClient,
+        targets: impl IntoIterator<Item = (&'item str, Option<&'item mut String>)>,
+        debug: bool,
+    ) -> Result<(), Box<dyn Error>> {
+        let mut seen = HashSet::new();
+        let (mut overwritten, mut deleted, mut failed) = (0, 0, 0);
+
+        for (id, content) in targets {
+            if !seen.insert(id) {
+                continue;
             }
-            match reddit.delete(&item.id).await {
-                Ok(response) => {
-                    if response.status().is_success() {
-                        let _ = response.text().await; 
-                        if debug_mode {
-                            println!("Successfully deleted item: {}", item.id);
+            if let Some(text) = self.replacement() {
+                if debug {
+                    eprintln!("Overwriting {id}...");
+                }
+                if let Err(error) = reddit.edit(text, id).await {
+                    eprintln!("Failed to overwrite {id}: {error}");
+                    failed += 1;
+                    if error.is::<RateLimited>() {
+                        eprintln!("Stopped the batch because Reddit is still rate limiting writes.");
+                        break;
+                    }
+                    continue;
+                }
+                overwritten += 1;
+                if let (Self::Overwrite(_), Some(content)) = (self, content) {
+                    content.clear();
+                    content.push_str(text);
+                }
+            }
+            if matches!(self, Self::Delete | Self::OverwriteThenDelete(_)) {
+                if debug {
+                    eprintln!("Deleting {id}...");
+                }
+                match reddit.delete(id).await {
+                    Ok(()) => deleted += 1,
+                    Err(error) => {
+                        eprintln!("Failed to delete {id}: {error}");
+                        failed += 1;
+                        if error.is::<RateLimited>() {
+                            eprintln!("Stopped the batch because Reddit is still rate limiting writes.");
+                            break;
                         }
-                        deleted_count += 1;
-                    } else {
-                        let status = response.status();
-                        let error_body = response.text().await.unwrap_or_else(|e| format!("Could not read error response body: {}", e));
-                        eprintln!(
-                            "Failed to delete item {} - API Error Status: {}. Details: {}",
-                            item.id,
-                            status,
-                            error_body
-                        );
-                        failed_count += 1;
                     }
-                }
-                Err(e) => {
-                    eprintln!("Error sending delete request for item {}: {}", item.id, e);
-                    if debug_mode {
-                        eprintln!("Debug details for reqwest error: {:?}", e);
-                    }
-                    failed_count += 1;
                 }
             }
         }
-        println!("\n--- Deletion Summary ---");
-        println!("  Items targeted for deletion: {}", num_items_to_delete);
-        println!("  Successfully deleted:        {}", deleted_count);
-        println!("  Failed to delete:            {}", failed_count);
-        Ok(deleted_count)
-    } else {
-        println!("Deletion aborted by user.");
-        Ok(0)
+
+        if seen.is_empty() {
+            eprintln!("No items matched. Nothing changed.");
+        } else {
+            eprintln!("Overwritten: {overwritten}. Deleted: {deleted}. Failed: {failed}.");
+        }
+        if failed > 0 {
+            return Err(format!("{} did not finish for {failed} item(s).", self.label()).into());
+        }
+        Ok(())
     }
+}
+
+pub fn write_json(items: &[UnifiedItem]) -> Result<(), Box<dyn Error>> {
+    let mut writer = BufWriter::new(io::stdout().lock());
+    serde_json::to_writer(&mut writer, items)?;
+    writeln!(writer)?;
+    writer.flush()?;
+    Ok(())
 }
 
 pub fn handle_csv_export(
@@ -133,7 +114,7 @@ pub fn handle_csv_export(
     debug_mode: bool,
 ) -> Result<(), Box<dyn Error>> {
     if debug_mode {
-        println!("\nExporting {} items to CSV file: {}", items.len(), file_path);
+        eprintln!("\nExporting {} items to CSV file: {}", items.len(), file_path);
     }
     let mut writer = csv::Writer::from_path(file_path)?;
 
@@ -164,7 +145,7 @@ pub fn handle_csv_export(
 
     writer.flush()?;
     if debug_mode {
-        println!("Successfully exported {} items to {}", items.len(), file_path);
+        eprintln!("Successfully exported {} items to {}", items.len(), file_path);
     }
     Ok(())
 }
@@ -172,7 +153,7 @@ pub fn handle_csv_export(
 pub fn handle_print_to_console(items: &[UnifiedItem], debug_mode: bool) {
     if items.is_empty() {
         if debug_mode {
-            println!("No items to output after filtering.");
+            eprintln!("No items to output after filtering.");
         }
         return;
     }

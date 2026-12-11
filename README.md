@@ -1,6 +1,6 @@
 # Bydit - Reddit Data Exporter
 
-Bydit is a command-line application that fetches your Reddit posts and/or comments, allows filtering by subreddit and score range, and exports the data in CSV format.
+Bydit lists your Reddit posts and comments, filters them by score, age, or subreddit, and exports them. You can also review and change selected items in a terminal.
 
 ## Setup
 
@@ -74,7 +74,7 @@ Bydit accepts the following command-line options:
 *   `--min-age <AGE>`: Optional. Filter results to include only items older than the specified age. Accepts human-readable durations (e.g., `1 week`, `2 years`, `30 days`) or specific dates (e.g., `2024-01-15`, `2024-01-15T10:30:00`). If not provided, no minimum age limit is applied.
 *   `--max-age <AGE>`: Optional. Filter results to include only items newer than the specified age. Accepts human-readable durations (e.g., `1 week`, `2 years`, `30 days`) or specific dates (e.g., `2024-01-15`, `2024-01-15T10:30:00`). If not provided, no maximum age limit is applied.
 *   `-p, --post-title <TITLE>`: Optional. Filter comments by the title of the post they belong to (case-insensitive substring match). Useful for finding comments on posts with specific titles like `[deleted by user]`. Only applies to comments.
-*   `-t, --item-type <ITEM_TYPE>`: Optional. Specify the type of items to fetch. Valid values are:
+*   `-i, --item-type <ITEM_TYPE>`: Optional. Specify the type of items to fetch. Valid values are:
     *   `posts`: Fetch only submitted posts.
     *   `comments`: Fetch only comments.
     *   `both`: Fetch both posts and comments.
@@ -82,9 +82,11 @@ Bydit accepts the following command-line options:
 *   `--debug`: Optional. Enable verbose debug logging to the console.
 *   `-h, --help`: Display help information.
 *   `-V, --version`: Display version information.
-*   `--overwrite <TEXT>`: Optional. If provided, the content of filtered posts or comments will be replaced with the specified text. This happens *before* deletion if `--delete` is also used.
-*   `-y, --yes`: Optional. If provided with `--delete`, skips the confirmation prompt before deleting items.
-*   `--delete`: Optional. Delete the fetched items from Reddit after processing.
+*   `--overwrite <TEXT>`: Replace the text of each target. If you also pass `--delete`, Bydit overwrites each item before it deletes that item.
+*   `--delete`: Delete the target items from Reddit.
+*   `-I, --interactive`: Browse, filter, and check items in a terminal. Without a write flag, this mode only browses.
+*   `--json`: List items as a JSON array with full Reddit IDs in the `id` field.
+*   `--ids <ID,ID,...>`: Change only these full Reddit IDs. Use this option with `--overwrite` or `--delete`, without other filters.
 
 ## Output Format
 
@@ -182,19 +184,37 @@ bydit > my_reddit_data.csv
 
 ### Modifying and Deleting Content
 
-Fetch posts from `r/test` and overwrite their content, then delete them:
+Use interactive mode to choose which items to change:
+
 ```bash
-bydit -s test --item-type posts --overwrite "This content has been updated." --delete
+bydit --interactive --item-type comments --min-age "2 months" -M 10 --overwrite "..." --delete
 ```
 
-Fetch all your comments and delete them without prompting for confirmation:
-```bash
-bydit --item-type comments --delete -y
-```
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move the cursor. |
+| `Space` | Toggle the current checkbox. |
+| `a` / `i` | Check all shown items or invert the shown checkboxes. |
+| `/` | Filter by subreddit, title, body, or ID. |
+| `Enter` | Open details and show the permalink. In details, use `o` to open the link and `Esc` to go back. |
+| `r` or `Ctrl+Enter` | Review all checked items, including items hidden by the filter. |
+| `y` | Apply the action from the review screen. |
+| `q` | Quit without making changes. |
 
-Fetch and delete comments on deleted posts:
+If Reddit rejects an overwrite, Bydit does not delete that item. If any change fails, Bydit exits with a nonzero status.
+
+If Reddit gives a wait time of up to one minute, Bydit pauses and retries only the rejected request. It stops the batch if three retries fail or if Reddit gives no usable wait time.
+
+#### From a script
+
+Without `--interactive`, Bydit never prompts. If a script uses `--overwrite` or `--delete`, the script must ask for approval before it runs that command. Remove `--yes` from existing calls. That option no longer exists.
+
+Use `--json` to show the matching items. After approval, pass their full IDs to `--ids`. Bydit does not run the filters again.
+
 ```bash
-bydit --item-type comments -p "[deleted by user]" --delete
+bydit --item-type comments --min-age "2 months" -M 10 --json
+# Review the output and use the IDs you approved.
+bydit --ids t1_abc,t1_def --overwrite "..." --delete
 ```
 
 ## Arch Package Build

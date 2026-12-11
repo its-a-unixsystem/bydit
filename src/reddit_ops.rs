@@ -40,15 +40,15 @@ pub async fn fetch_user_items(
 
     if do_fetch_posts {
         if debug_mode {
-            println!("Fetching your posts...");
+            eprintln!("Fetching your posts...");
         }
         let url = format!("user/{}/submitted?limit=100", username);
 
-        if debug_mode { println!("GET https://oauth.reddit.com/{}", url); }
+        if debug_mode { eprintln!("GET https://oauth.reddit.com/{}", url); }
         let submitted_feed_res = reddit.get(&url).await;
         match submitted_feed_res {
             Ok(response) => {
-                if debug_mode { println!("Status: {}", response.status()); }
+                if debug_mode { eprintln!("Status: {}", response.status()); }
                 let submitted_feed: Submissions = response.json().await.map_err(|e| {
                     if debug_mode {
                         eprintln!("Failed to parse submitted posts JSON: {}", e);
@@ -102,7 +102,7 @@ pub async fn fetch_user_items(
                     all_items.push(item);
                 }
                 if debug_mode {
-                    println!("Collected {} posts.", num_filtered_posts);
+                    eprintln!("Collected {} posts.", num_filtered_posts);
                 }
             }
             Err(e) => {
@@ -116,7 +116,7 @@ pub async fn fetch_user_items(
 
     if do_fetch_comments {
         if debug_mode {
-            println!("\nFetching your comments...");
+            eprintln!("\nFetching your comments...");
         }
         let mut all_fetched_comments = Vec::new();
         let mut after_token: Option<String> = None;
@@ -125,7 +125,7 @@ pub async fn fetch_user_items(
         loop {
             page_count += 1;
             if debug_mode {
-                println!("Fetching page {} of comments...", page_count);
+                eprintln!("Fetching page {} of comments...", page_count);
             }
 
             let mut url = format!("user/{}/comments?limit=100", username);
@@ -133,10 +133,10 @@ pub async fn fetch_user_items(
                 url.push_str(&format!("&after={}", token));
             }
 
-            if debug_mode { println!("GET https://oauth.reddit.com/{}", url); }
+            if debug_mode { eprintln!("GET https://oauth.reddit.com/{}", url); }
             match reddit.get(&url).await {
                 Ok(response) => {
-                    if debug_mode { println!("Status: {}", response.status()); }
+                    if debug_mode { eprintln!("Status: {}", response.status()); }
                     let comments_feed: Comments = response.json().await.map_err(|e| {
                         if debug_mode {
                             eprintln!("Failed to parse comments JSON on page {}: {}", page_count, e);
@@ -146,7 +146,7 @@ pub async fn fetch_user_items(
 
                     let num_fetched_this_page = comments_feed.data.children.len();
                     if debug_mode {
-                        println!("Fetched {} comments on page {}.", num_fetched_this_page, page_count);
+                        eprintln!("Fetched {} comments on page {}.", num_fetched_this_page, page_count);
                     }
 
                     all_fetched_comments.extend(comments_feed.data.children);
@@ -154,13 +154,13 @@ pub async fn fetch_user_items(
 
                     if after_token.is_none() {
                         if debug_mode {
-                            println!("No more comments to fetch (after_token is None).");
+                            eprintln!("No more comments to fetch (after_token is None).");
                         }
                         break;
                     }
                     if num_fetched_this_page == 0 && page_count > 1 {
                         if debug_mode {
-                            println!("Fetched 0 comments on page {} (not first page), assuming end of comments.", page_count);
+                            eprintln!("Fetched 0 comments on page {} (not first page), assuming end of comments.", page_count);
                         }
                         break;
                     }
@@ -175,12 +175,12 @@ pub async fn fetch_user_items(
         }
 
         if debug_mode {
-            println!("Finished fetching all comment pages. Total raw comments fetched: {}", all_fetched_comments.len());
+            eprintln!("Finished fetching all comment pages. Total raw comments fetched: {}", all_fetched_comments.len());
         }
 
         if all_fetched_comments.is_empty() {
             if debug_mode {
-                println!("No comments found for this user after attempting to fetch all pages.");
+                eprintln!("No comments found for this user after attempting to fetch all pages.");
             }
         } else {
             let filtered_comments: Vec<_> = all_fetched_comments
@@ -244,7 +244,7 @@ pub async fn fetch_user_items(
                 all_items.push(item);
             }
             if debug_mode {
-                println!("Collected {} comments after filtering.", num_filtered_comments);
+                eprintln!("Collected {} comments after filtering.", num_filtered_comments);
             }
         }
     }
