@@ -5,6 +5,10 @@ config.toml
 .cursor
 .windsurf
 .vscode
+.agents
+.claude
+
+skills-lock.json
 
 /packaging/arch/src/
 /packaging/arch/pkg/
